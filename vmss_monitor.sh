@@ -1,43 +1,42 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # Azure VMSS Scheduled Events Monitor
 # Monitors Azure VM Scale Set scheduled events for termination signals
 # Reference: https://learn.microsoft.com/en-us/azure/virtual-machines/linux/scheduled-events
 
 METADATA_ENDPOINT='http://169.254.169.254/metadata/scheduledevents?api-version=2020-07-01'
-EVENTS_FILE='/tmp/scheduledevents.json'
-STOP_SCRIPT='/opt/stop.sh'
+STOP_SCRIPT="${STOP_SCRIPT:-/opt/stop.sh}"
+CURL_TIMEOUT="${CURL_TIMEOUT:-5}"
 
 echo "Checking for VMSS scheduled events..."
 
 # Query Azure Instance Metadata Service for scheduled events
-curl -sf "$METADATA_ENDPOINT" -H 'Metadata: true' > "$EVENTS_FILE"
+EVENTS_JSON=$(curl -sf --max-time "${CURL_TIMEOUT}" "${METADATA_ENDPOINT}" -H 'Metadata: true')
 
-# Check if termination event is scheduled
-if grep -q "Terminate" "$EVENTS_FILE"; then
-  echo "Terminate event detected! Initiating graceful shutdown..."
-  
+# Extract Terminate event IDs safely with jq
+TERMINATE_IDS=$(printf '%s' "${EVENTS_JSON}" | jq -r '[.Events[]? | select(.EventType == "Terminate") | .EventId]')
+TERMINATE_COUNT=$(printf '%s' "${TERMINATE_IDS}" | jq 'length')
+
+if [ "${TERMINATE_COUNT}" -gt 0 ]; then
+  echo "Terminate event(s) detected (${TERMINATE_COUNT})! Initiating graceful shutdown..."
+
   # Start agent shutdown, if script exists and is executable
-  if [ -x "$STOP_SCRIPT" ]; then
-    echo "Executing stop script: $STOP_SCRIPT"
-    "$STOP_SCRIPT"
+  if [ -x "${STOP_SCRIPT}" ]; then
+    echo "Executing stop script: ${STOP_SCRIPT}"
+    "${STOP_SCRIPT}"
   else
-    echo "Warning: Stop script not found or not executable: $STOP_SCRIPT"
+    echo "Warning: Stop script not found or not executable: ${STOP_SCRIPT}" >&2
   fi
 
-  # Acknowledge the event to Azure
-  EventId=$(jq -r '.Events[] | select(.EventType == "Terminate") | .EventId' "$EVENTS_FILE")
-  if [ -n "$EventId" ]; then
-    echo "Acknowledging event: $EventId"
-    # Use jq to safely construct JSON payload to handle special characters
-    JSON_PAYLOAD=$(jq -n --arg eventId "$EventId" '{"StartRequests": [{"EventId": $eventId}]}')
-    curl -sf -X POST "$METADATA_ENDPOINT" \
-      -H 'Metadata: true' \
-      -H 'Content-Type: application/json' \
-      -d "$JSON_PAYLOAD"
-    echo "Event acknowledged successfully"
-  fi
+  # Acknowledge all Terminate events to Azure in a single JSON payload
+  JSON_PAYLOAD=$(printf '%s' "${TERMINATE_IDS}" | jq '{StartRequests: map({EventId: .})}')
+  echo "Acknowledging terminate event(s): ${TERMINATE_IDS}"
+  curl -sf --max-time "${CURL_TIMEOUT}" -X POST "${METADATA_ENDPOINT}" \
+    -H 'Metadata: true' \
+    -H 'Content-Type: application/json' \
+    -d "${JSON_PAYLOAD}" > /dev/null
+  echo "Event(s) acknowledged successfully"
 else
   echo "No termination events scheduled"
 fi
