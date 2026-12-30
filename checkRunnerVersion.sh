@@ -1,4 +1,8 @@
 #!/bin/bash
+set -euo pipefail
 
-# Check latest Runner release version
-curl -sSI "https://github.com/actions/runner/releases/latest" | grep "^location:" | grep -Eo "[0-9]+[.][0-9]+[.][0-9]+"
+# Check latest GitHub Actions Runner release version
+curl -fsSI "https://github.com/actions/runner/releases/latest" \
+  | grep -i "^location:" \
+  | grep -Eo "[0-9]+\.[0-9]+\.[0-9]+" \
+  | head -n1
