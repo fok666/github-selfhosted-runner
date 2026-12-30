@@ -18,7 +18,7 @@ This document describes the multi-stage Docker build architecture used for creat
 
 ```mermaid
 graph TD
-    A[base<br/>Ubuntu 24.04 + Agent/Runner<br/>~500 MB<br/>100% shared] --> B[common<br/>+ sudo<br/>~50 MB<br/>100% shared]
+    A[base<br/>Ubuntu 26.04 + Agent/Runner<br/>~500 MB<br/>100% shared] --> B[common<br/>+ sudo + runner user<br/>~50 MB<br/>100% shared]
     
     B --> C[docker-tools<br/>+ docker, jq, yq<br/>~100 MB<br/>80% shared]
     
@@ -38,7 +38,8 @@ graph TD
     
     F --> G2[full-tools<br/>+ K8s tools<br/>copied<br/>~200 MB<br/>20% shared]
     
-    G2 --> G3[full<br/>PROFILE]
+    G2 --> G2B[gh-cli-tools<br/>+ GitHub CLI<br/>~50 MB<br/>20% shared]
+    G2B --> G3[full<br/>PROFILE]
     
     B --> H[minimal<br/>PROFILE]
     
@@ -53,6 +54,7 @@ graph TD
     style F fill:#ffe0b2
     style G1 fill:#c8e6c9
     style G2 fill:#ffe0b2
+    style G2B fill:#ffe0b2
     style G3 fill:#c8e6c9
     style H fill:#c8e6c9
 ```
@@ -61,14 +63,15 @@ graph TD
 
 | Stage | Base | Added Components | Size | Profiles Using | Reuse % |
 |-------|------|------------------|------|----------------|---------|
-| **base** | Ubuntu 24.04 | Base dependencies + Agent/Runner | ~500 MB | All (5/5) | 100% |
-| **common** | base | sudo | +50 MB | All (5/5) | 100% |
+| **base** | Ubuntu 26.04 | Base dependencies + Agent/Runner | ~500 MB | All (5/5) | 100% |
+| **common** | base | sudo + `runner` user | +50 MB | All (5/5) | 100% |
 | **docker-tools** | common | docker, jq, yq | +100 MB | 4/5 | 80% |
 | **k8s-tools** | docker-tools | kubectl, kubelogin, kustomize, helm | +200 MB | 2/5 | 40% |
 | **cloud-tools** | docker-tools | AWS CLI, Azure CLI | +800 MB | 3/5 | 60% |
 | **iac-tools** | cloud-tools | terraform, opentofu, terraspace | +300 MB | 3/5 | 60% |
 | **pwsh-tools** | iac-tools | PowerShell + Azure/AWS modules | +500 MB | 2/5 | 40% |
 | **full-tools** | pwsh-tools | K8s tools (copied) | +200 MB | 1/5 | 20% |
+| **gh-cli-tools** | full-tools | GitHub CLI (`gh`) | +50 MB | 1/5 | 20% |
 
 ## Profile Composition
 
@@ -420,7 +423,8 @@ RUN install-new-tool
 
 ```dockerfile
 # SECURITY NOTE: NOPASSWD:ALL is configured for CI/CD automation
-RUN echo "%agent ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/agent
+RUN echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner \
+    && chmod 0440 /etc/sudoers.d/runner
 ```
 
 This trade-off enables CI/CD automation but should be understood in your security context.
