@@ -17,6 +17,7 @@ jobs:
   release-to-dockerhub:
     name: Release ${{ matrix.profile }} to Docker Hub
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       matrix:
         profile: ['full', 'minimal', 'k8s', 'iac', 'iac-pwsh']
@@ -44,9 +45,9 @@ jobs:
           REPO_NAME="$(echo ${{ github.repository }} | cut -d'/' -f2)"
           
           # Fetch all package versions
-          TAGS=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+          TAGS=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/users/${REPO_OWNER}/packages/container/${REPO_NAME}/versions" | \
+            "https://api.github.com/users/${REPO_OWNER}/packages/container/${REPO_NAME}/versions?per_page=100" | \
             jq -r '[.[] | .metadata.container.tags[] | select(endswith("${{ matrix.profile }}"))] | unique | .[]')
           
           echo "Found tags:"
@@ -55,20 +56,20 @@ jobs:
           # Save tags to file
           echo "$TAGS" > tags.txt
 
-      - name: Pull and push all tags to Docker Hub
+      - name: Copy multi-arch manifests to Docker Hub
         run: |
           while IFS= read -r tag; do
             if [ -n "$tag" ]; then
-              echo "Processing tag: $tag"
-              docker pull ${{ env.GHCR_IMAGE }}:${tag}
-              docker tag ${{ env.GHCR_IMAGE }}:${tag} ${{ env.DOCKERHUB_IMAGE }}:${tag}
-              docker push ${{ env.DOCKERHUB_IMAGE }}:${tag}
+              echo "Copying multi-arch manifest for tag: $tag"
+              docker buildx imagetools create \
+                -t "${{ env.DOCKERHUB_IMAGE }}:${tag}" \
+                "${{ env.GHCR_IMAGE }}:${tag}"
             fi
           done < tags.txt
 
-      - name: Push "latest" tag for full profile
+      - name: Push "latest" multi-arch manifest for full profile
         if: matrix.profile == 'full'
         run: |
-          docker pull ${{ env.GHCR_IMAGE }}:latest-full
-          docker tag ${{ env.GHCR_IMAGE }}:latest-full ${{ env.DOCKERHUB_IMAGE }}:latest
-          docker push ${{ env.DOCKERHUB_IMAGE }}:latest
+          docker buildx imagetools create \
+            -t "${{ env.DOCKERHUB_IMAGE }}:latest" \
+            "${{ env.GHCR_IMAGE }}:latest-full"
