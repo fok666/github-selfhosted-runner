@@ -1,0 +1,4 @@
+# Ignore everything by default and explicitly include only files needed by Dockerfile
+*
+!start.sh
+!test-tools.sh
