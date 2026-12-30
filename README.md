@@ -31,6 +31,7 @@ Bundled tools:
 - [Terraform](https://developer.hashicorp.com/terraform/install)
 - [OpenTofu](https://opentofu.org/docs/intro/install/)
 - [Terraspace](https://terraspace.cloud/docs/install/)
+- [GitHub CLI](https://cli.github.com/) (`full` profile)
 
 
 ## Build configuration
@@ -72,7 +73,7 @@ Pre-configured profiles are available for different use cases. Each profile is b
 | **k8s** | ~850 MB | Kubernetes-focused profile | + Docker, kubectl, kubelogin, kustomize, Helm, jq, yq |
 | **iac** | ~1.75 GB | Infrastructure as Code profile with bash-based tools | + Docker, Azure CLI, AWS CLI, Terraform, OpenTofu, Terraspace, jq, yq |
 | **iac-pwsh** | ~2.25 GB | Infrastructure as Code profile with PowerShell support | + PowerShell (with Azure & AWS modules) |
-| **full** | ~2.45 GB | Complete toolset with all available tools | All tools from k8s + iac-pwsh profiles |
+| **full** | ~2.45 GB | Complete toolset with all available tools | All tools from k8s + iac-pwsh profiles + GitHub CLI (`gh`) |
 
 ### Using Profiles
 
@@ -108,13 +109,18 @@ https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted
 ## Running
 
 This runner is intended to run on virtual machines.  
-To be able to build Docker images with the runner, docker must be installed on the host and allowed to run in [privileged](https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities) mode.  
+To build Docker images with the runner, Docker must be installed on the host. `run.sh` mounts `/var/run/docker.sock` and passes its GID via `--group-add` so `--privileged` is not required by default (set `RUNNER_PRIVILEGED=true` if full Docker-in-Docker is needed).  
 
 
 ``` bash
-# Docker install:
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo apt-key add -
-sudo add-apt-repository "deb [arch=$(dpkg --print-architecture)] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable"
+# Docker install (Ubuntu):
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 sudo apt-get update -y
 sudo apt-get install -y docker-ce docker-ce-cli containerd.io
 
@@ -123,22 +129,22 @@ sudo systemctl start docker
 sudo systemctl enable docker
 
 # Get the runner management scripts and make them executable:
-sudo curl -sO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/run.sh
-sudo curl -sO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/stop.sh
-sudo curl -sO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/vmss_monitor.sh
-sudo curl -sO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/ec2_monitor.sh
-sudo chmod +x *.sh
+sudo curl -fsSLO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/run.sh
+sudo curl -fsSLO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/stop.sh
+sudo curl -fsSLO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/vmss_monitor.sh
+sudo curl -fsSLO https://raw.githubusercontent.com/fok666/github-selfhosted-runner/main/ec2_monitor.sh
+sudo chmod +x run.sh stop.sh vmss_monitor.sh ec2_monitor.sh
 
 # Set the parameters from GitHub:
 export GITHUB_URL="https://github.com/YOUR-ORGANIZATION"
 export GITHUB_TOKEN="xxxxxxxxxxxxxxxxxxxxxxxxxxx"
 export RUNNER_LABELS="self-hosted,linux,x64"
 
-# Start the runners in privileged mode, one runner for each vCPU (default), using the parameters above:
-sudo ./run.sh fok666/github-runner:latest-full $GITHUB_URL $GITHUB_TOKEN $RUNNER_LABELS
+# Start one runner per vCPU (default), passing GITHUB_TOKEN via environment:
+sudo -E ./run.sh ghcr.io/fok666/github-selfhosted-runner:latest-full "$GITHUB_URL" "" "$RUNNER_LABELS"
 
 # Or specify a custom number of runners (e.g., 4 runners):
-sudo ./run.sh fok666/github-runner:latest-full $GITHUB_URL $GITHUB_TOKEN $RUNNER_LABELS 4
+sudo -E ./run.sh ghcr.io/fok666/github-selfhosted-runner:latest-full "$GITHUB_URL" "" "$RUNNER_LABELS" 4
 ```
 
 
@@ -157,18 +163,15 @@ This project supports graceful shutdown for multiple cloud providers:
 ### Setup
 
 ```bash
-# Copy stop script to /opt for monitor scripts to use:
-sudo cp stop.sh /opt/stop.sh
-sudo chmod +x /opt/stop.sh
+# Copy monitor and stop scripts to /opt:
+sudo cp stop.sh vmss_monitor.sh ec2_monitor.sh /opt/
+sudo chmod +x /opt/stop.sh /opt/vmss_monitor.sh /opt/ec2_monitor.sh
 
-# For Azure VMSS - check every minute:
+# For Azure VMSS - check every minute via cron:
 (crontab -l 2>/dev/null; echo "* * * * * /opt/vmss_monitor.sh >> /var/log/vmss_monitor.log 2>&1") | crontab -
 
-# For AWS EC2 Spot - check every 5 seconds:
-(crontab -l 2>/dev/null; echo "* * * * * /opt/ec2_monitor.sh >> /var/log/ec2_monitor.log 2>&1") | crontab -
-(crontab -l 2>/dev/null; echo "* * * * * sleep 5; /opt/ec2_monitor.sh >> /var/log/ec2_monitor.log 2>&1") | crontab -
-(crontab -l 2>/dev/null; echo "* * * * * sleep 10; /opt/ec2_monitor.sh >> /var/log/ec2_monitor.log 2>&1") | crontab -
-(crontab -l 2>/dev/null; echo "* * * * * sleep 15; /opt/ec2_monitor.sh >> /var/log/ec2_monitor.log 2>&1") | crontab -
+# For AWS EC2 Spot - poll every 5 seconds continuously (e.g. via systemd service):
+# ExecStart=/bin/bash -c 'while true; do /opt/ec2_monitor.sh >> /var/log/ec2_monitor.log 2>&1; sleep 5; done'
 ```
 
 Both monitor scripts require `curl` and `jq` to be installed.
