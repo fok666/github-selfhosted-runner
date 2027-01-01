@@ -21,6 +21,8 @@ LABEL org.opencontainers.image.base.version="26.04"
 
 USER root
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # To make it easier for build and release pipelines to run apt-get,
 # configure apt to not require confirmation (assume the -y argument by default)
 ENV DEBIAN_FRONTEND=noninteractive
@@ -255,6 +257,8 @@ COPY --chown=runner:runner --chmod=0755 ./start.sh .
 COPY --chown=runner:runner --chmod=0755 ./test-tools.sh .
 USER runner
 ENV RUNNER_ALLOW_RUNASROOT="0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/bin/sh", "-c", "grep -qa '[R]unner\\.Listener' /proc/[0-9]*/cmdline 2>/dev/null || exit 1"]
 ENTRYPOINT [ "./start.sh" ]
 
 # Profile: k8s (docker-tools + k8s components)
@@ -263,6 +267,8 @@ COPY --chown=runner:runner --chmod=0755 ./start.sh .
 COPY --chown=runner:runner --chmod=0755 ./test-tools.sh .
 USER runner
 ENV RUNNER_ALLOW_RUNASROOT="0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/bin/sh", "-c", "grep -qa '[R]unner\\.Listener' /proc/[0-9]*/cmdline 2>/dev/null || exit 1"]
 ENTRYPOINT [ "./start.sh" ]
 
 # Profile: iac (docker-tools + cloud-tools + iac-tools)
@@ -271,6 +277,8 @@ COPY --chown=runner:runner --chmod=0755 ./start.sh .
 COPY --chown=runner:runner --chmod=0755 ./test-tools.sh .
 USER runner
 ENV RUNNER_ALLOW_RUNASROOT="0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/bin/sh", "-c", "grep -qa '[R]unner\\.Listener' /proc/[0-9]*/cmdline 2>/dev/null || exit 1"]
 ENTRYPOINT [ "./start.sh" ]
 
 # Profile: iac-pwsh (iac + powershell)
@@ -279,6 +287,8 @@ COPY --chown=runner:runner --chmod=0755 ./start.sh .
 COPY --chown=runner:runner --chmod=0755 ./test-tools.sh .
 USER runner
 ENV RUNNER_ALLOW_RUNASROOT="0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/bin/sh", "-c", "grep -qa '[R]unner\\.Listener' /proc/[0-9]*/cmdline 2>/dev/null || exit 1"]
 ENTRYPOINT [ "./start.sh" ]
 
 # Profile: full (everything - k8s + iac + powershell + github cli)
@@ -287,4 +297,6 @@ COPY --chown=runner:runner --chmod=0755 ./start.sh .
 COPY --chown=runner:runner --chmod=0755 ./test-tools.sh .
 USER runner
 ENV RUNNER_ALLOW_RUNASROOT="0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/bin/sh", "-c", "grep -qa '[R]unner\\.Listener' /proc/[0-9]*/cmdline 2>/dev/null || exit 1"]
 ENTRYPOINT [ "./start.sh" ]

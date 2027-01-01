@@ -7,11 +7,11 @@ set -euo pipefail
 echo "Stopping GitHub runners..."
 echo ""
 
-# Get list of running runner containers
-RUNNER_CONTAINERS=$(docker ps --filter "name=github-runner-" --format "{{.Names}}" | sort)
+# Get list of all runner containers (including stopped/restarting)
+RUNNER_CONTAINERS=$(docker ps -a --filter "name=github-runner-" --format "{{.Names}}" | sort)
 
 if [ -z "${RUNNER_CONTAINERS}" ]; then
-  echo "No running GitHub runner containers found."
+  echo "No GitHub runner containers found."
   exit 0
 fi
 
@@ -19,19 +19,27 @@ CONTAINER_COUNT=$(printf '%s\n' "${RUNNER_CONTAINERS}" | wc -l | tr -d ' ')
 echo "Found ${CONTAINER_COUNT} runner container(s)"
 echo ""
 
-# Stop each runner gracefully
+# Stop all runners gracefully in parallel so multi-runner hosts finish within Spot termination windows
+STOP_PIDS=()
 while IFS= read -r CONTAINER_NAME; do
   [ -z "${CONTAINER_NAME}" ] && continue
   echo "Stopping ${CONTAINER_NAME}..."
 
-  # Try graceful shutdown first (runner will unregister itself via start.sh cleanup)
-  docker stop -t 30 "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+  (
+    # Try graceful shutdown first (runner will unregister itself via start.sh cleanup)
+    docker stop -t 30 "${CONTAINER_NAME}" > /dev/null 2>&1 || true
 
-  # Remove the container
-  docker rm "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+    # Remove the container
+    docker rm "${CONTAINER_NAME}" > /dev/null 2>&1 || true
 
-  echo "  ${CONTAINER_NAME} stopped and removed"
+    echo "  ${CONTAINER_NAME} stopped and removed"
+  ) &
+  STOP_PIDS+=("$!")
 done <<< "${RUNNER_CONTAINERS}"
+
+for PID in "${STOP_PIDS[@]}"; do
+  wait "${PID}" || true
+done
 
 echo ""
 echo "All GitHub runners stopped successfully!"
