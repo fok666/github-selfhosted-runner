@@ -69,7 +69,7 @@ base (Ubuntu 24.04 + GitHub Actions Runner)
                         └── full  ← PROFILE
 ```
 
-The GitHub Actions runner binary is extracted from the official release tarball and `installdependencies.sh` is called during the `base` stage — do not move this to a later stage.
+The GitHub Actions runner binary is extracted from the official release tarball and `installdependencies.sh` is called during the `base` stage; do not move this to a later stage.
 
 ## Common Commands
 
@@ -104,7 +104,7 @@ docker exec <CONTAINER> /test-tools.sh
 - **ARG scope**: re-declare `ARG TARGETARCH` in any stage that references it; GitHub runner archive uses `x64` for amd64
 - **Version pinning**: all tool versions are controlled via `ARG` at the top of the `base` stage
 - **Cleanup**: always end `RUN` blocks that call `apt-get` with `&& apt clean && rm -rf /var/lib/apt/lists/*`
-- **WORKDIR**: the runner is installed to `/runner`; do not change this — `start.sh` relies on it
+- **WORKDIR**: the runner is installed to `/runner`; do not change this; `start.sh` relies on it
 
 ```dockerfile
 # Pattern for mapping TARGETARCH to runner arch convention
@@ -118,12 +118,12 @@ RUN RUNNER_ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "x64" || echo "arm64") &
 - Always start with `#!/bin/bash` and `set -e`
 - Validate all required parameters before using them; print `USAGE_HELP` and `exit 1` on failure
 - Auto-detect CPU count; cap CPUs per runner at 2 (`MAX_CPU=$((CPU_COUNT > 1 ? 2 : 1))`)
-- Use `jq` to safely construct JSON payloads — never string-concatenate JSON
+- Use `jq` to safely construct JSON payloads; never string-concatenate JSON
 - Token/URL validation: use regex guards (`[[ "$URL" =~ ^https?://... ]]`)
 
 ### Workflow Guidelines
 
-- Use specific action versions (`@v6`, `@v4`, etc.) — never `@latest`
+- Use specific action versions (`@v6`, `@v4`, etc.); never `@latest`
 - Set `timeout-minutes` on all jobs
 - Use `>> $GITHUB_OUTPUT` (not `set-output`) for step outputs
 - Matrix strategy for profiles and platforms:
@@ -170,7 +170,7 @@ When adding a new tool, add a corresponding guarded test block to `test-tools.sh
 
 ## Common Pitfalls
 
-- **TARGETARCH vs runner arch**: GitHub runner archives use `x64` (not `amd64`) — always map with `$([ "${TARGETARCH}" = "amd64" ] && echo "x64" || echo "arm64")`
+- **TARGETARCH vs runner arch**: GitHub runner archives use `x64` (not `amd64`); always map with `$([ "${TARGETARCH}" = "amd64" ] && echo "x64" || echo "arm64")`
 - **Runner registration token vs PAT**: `run.sh` expects a short-lived registration token (starts with `ghs-` or `ghp-`), not a PAT
 - **Layer order**: put the heaviest stable layers earliest (AWS CLI, Azure CLI before Terraform)
 - **Do not add tools to `base`**: the base stage is 100% shared; tool installation belongs in dedicated intermediate stages
@@ -189,11 +189,11 @@ When adding a new tool, add a corresponding guarded test block to `test-tools.sh
 
 ## Security Considerations
 
-- Never open SSH in Docker images — access via `docker exec` or platform tooling
+- Never open SSH in Docker images; access via `docker exec` or platform tooling
 - `NOPASSWD:ALL` sudo is a conscious trade-off for CI/CD automation; document any changes
 - Use `--no-install-recommends` in all `apt-get install` calls to minimize attack surface
 - Prefer downloading binaries from official GitHub releases over third-party PPAs
-- All tokens must come from environment variables or GitHub Secrets — never bake them into images
+- All tokens must come from environment variables or GitHub Secrets; never bake them into images
 - The runner registration token is short-lived; `stop.sh` handles deregistration to avoid orphaned runners
 
 ## References
