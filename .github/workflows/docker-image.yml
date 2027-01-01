@@ -187,8 +187,9 @@ jobs:
           image-ref: ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}
           format: 'sarif'
           output: 'trivy-results-${{ matrix.profile }}-${{ matrix.platform }}.sarif'
-          severity: 'CRITICAL'
-          scanners: 'vuln'
+          exit-code: '0'
+          severity: 'HIGH,CRITICAL'
+          scanners: 'vuln,secret'
           ignore-unfixed: true
         continue-on-error: true
 
@@ -205,8 +206,8 @@ jobs:
           image-ref: ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}
           format: 'table'
           exit-code: '0'
-          severity: 'CRITICAL'
-          scanners: 'vuln'
+          severity: 'HIGH,CRITICAL'
+          scanners: 'vuln,secret'
           ignore-unfixed: true
         continue-on-error: true
 
@@ -339,6 +340,10 @@ jobs:
     timeout-minutes: 30
     needs: [extract-versions, build-push]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     strategy:
       matrix:
         profile: [full, minimal, k8s, iac, iac-pwsh]
@@ -349,6 +354,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@v3.8.1
 
       - name: Create and push multi-arch manifest
         run: |
@@ -395,6 +404,20 @@ jobs:
           
           echo "✗ Failed to create manifest after 3 attempts"
           exit 1
+
+      - name: Sign multi-arch manifest with Cosign (keyless)
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ env.GHCR_IMAGE }}
+          TAG: ${{ needs.extract-versions.outputs.agent }}-ubuntu${{ needs.extract-versions.outputs.os }}-${{ matrix.profile }}
+        run: |
+          DIGEST=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE}:${TAG}" | tr -d '"')
+          if [ -z "$DIGEST" ]; then
+            echo "✗ Failed to resolve manifest digest for ${IMAGE}:${TAG}"
+            exit 1
+          fi
+          echo "Signing ${IMAGE}@${DIGEST}"
+          cosign sign --yes "${IMAGE}@${DIGEST}"
 
       - name: Create additional tags
         run: |
