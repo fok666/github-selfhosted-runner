@@ -84,13 +84,23 @@ handle_signal() {
 
 print_header "1. Configuring GitHub Runner..."
 
-./config.sh --unattended \
-  --name "${RUNNER_NAME:-$(hostname)}" \
-  --url "${GITHUB_URL}" \
-  --token "$(cat "${GITHUB_TOKEN_FILE}")" \
-  --labels "${RUNNER_LABELS:-default}" \
-  --work "${RUNNER_WORK_DIRECTORY:-_work}" \
+CONFIG_ARGS=(
+  --unattended
+  --name "${RUNNER_NAME:-$(hostname)}"
+  --url "${GITHUB_URL}"
+  --token "$(cat "${GITHUB_TOKEN_FILE}")"
+  --labels "${RUNNER_LABELS:-default}"
+  --work "${RUNNER_WORK_DIRECTORY:-_work}"
   --replace
+)
+
+case "${RUNNER_EPHEMERAL:-false}" in
+  true|TRUE|1)
+    CONFIG_ARGS+=(--ephemeral)
+    ;;
+esac
+
+./config.sh "${CONFIG_ARGS[@]}"
 
 print_header "2. Running GitHub Runner..."
 
