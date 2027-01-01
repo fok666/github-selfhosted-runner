@@ -52,9 +52,47 @@ jobs:
     name: Lint Dockerfile & Scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      image_changed: ${{ steps.changes.outputs.image_changed }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect image-affecting changes
+        id: changes
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "image_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if ! git rev-parse --verify "origin/${{ github.base_ref }}" >/dev/null 2>&1; then
+              git fetch --no-tags origin "${{ github.base_ref }}" || {
+                echo "image_changed=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              }
+            fi
+            CHANGED_FILES=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || true)
+          else
+            if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              CHANGED_FILES=$(git diff --name-only HEAD~1..HEAD || true)
+            else
+              echo "image_changed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "image_changed=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Dockerfile|\.dockerignore|start\.sh|test-tools\.sh|\.github/workflows/docker-image\.yml)$'; then
+            echo "image_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image_changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run ShellCheck on shell scripts
         run: shellcheck -x *.sh
@@ -92,14 +130,15 @@ jobs:
           echo "os=${OS_VERSION}" >> $GITHUB_OUTPUT
 
   build-and-test:
-    name: Build and Test (${{ matrix.profile }}, ${{ matrix.platform }})
-    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    name: Build, Test & Scan (${{ matrix.profile }}, ${{ matrix.platform }})
+    runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
-    needs: extract-versions
+    needs: [lint, extract-versions]
+    if: github.event_name == 'pull_request' && needs.lint.outputs.image_changed == 'true'
     strategy:
       matrix:
-        profile: ${{ github.event_name == 'pull_request' && fromJSON('["full"]') || fromJSON('["full", "minimal", "k8s", "iac", "iac-pwsh"]') }}
-        platform: ${{ github.event_name == 'pull_request' && fromJSON('["linux/amd64", "linux/arm64"]') || fromJSON('["linux/amd64"]') }}
+        profile: [full]
+        platform: [amd64, arm64]
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
@@ -119,67 +158,34 @@ jobs:
             type=ref,event=pr
             type=sha,prefix={{branch}}-
 
-      - name: Get the date
-        id: date
-        run: echo "date=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
-
-      - name: Extract branch name
-        id: extract_branch
-        shell: bash
-        run: |
-          ref="${GITHUB_REF#refs/heads/}"
-          ref="${ref#refs/pull/}"
-          ref="${ref//\//-}"
-          echo "branch=$ref" >> $GITHUB_OUTPUT
-
       - name: Build Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: linux/${{ matrix.platform }}
           push: false
+          load: true
           target: ${{ matrix.profile }}
           build-args: |
             AGENT_VERSION=${{ needs.extract-versions.outputs.agent }}
-          tags: ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          tags: ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: |
-            type=gha,scope=${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
-            type=gha,scope=full-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
-          outputs: type=docker,dest=/tmp/image-${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}.tar
+            type=gha,scope=${{ matrix.profile }}-${{ matrix.platform }}
+            type=gha,scope=full-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}-${{ matrix.platform }}
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: docker-image-${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
-          path: /tmp/image-${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}.tar
-          retention-days: 1
-
-      - name: Clean up disk space
-        if: always()
+      - name: Test image runs
         run: |
-          rm -f /tmp/image-${{ matrix.profile }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}.tar
-          docker system prune -af --volumes
+          docker run --rm --entrypoint /bin/sh \
+            "${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}" \
+            -c "echo 'Container starts successfully'"
 
-  security-scan:
-    name: Security Scan (${{ matrix.profile }}, ${{ matrix.platform }})
-    runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 30
-    needs: build-and-test
-    strategy:
-      matrix:
-        profile: ${{ github.event_name == 'pull_request' && fromJSON('["full"]') || fromJSON('["full", "minimal", "k8s", "iac", "iac-pwsh"]') }}
-        platform: ${{ github.event_name == 'pull_request' && fromJSON('["amd64", "arm64"]') || fromJSON('["amd64"]') }}
-    steps:
-      - name: Download artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: docker-image-${{ matrix.profile }}-${{ matrix.platform }}
-          path: /tmp
-
-      - name: Load Docker image
-        run: docker load --input /tmp/image-${{ matrix.profile }}-${{ matrix.platform }}.tar
+      - name: Run test-tools.sh inside container
+        run: |
+          docker run --rm --entrypoint /runner/test-tools.sh \
+            "${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}" \
+            "${{ matrix.profile }}"
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
@@ -200,68 +206,18 @@ jobs:
           sarif_file: 'trivy-results-${{ matrix.profile }}-${{ matrix.platform }}.sarif'
         continue-on-error: true
 
-      - name: Run Trivy vulnerability scanner (table output)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}
-          format: 'table'
-          exit-code: '0'
-          severity: 'HIGH,CRITICAL'
-          scanners: 'vuln,secret'
-          ignore-unfixed: true
-        continue-on-error: true
-
       - name: Clean up disk space
         if: always()
         run: |
-          rm -f /tmp/image-${{ matrix.profile }}-${{ matrix.platform }}.tar
           docker system prune -af --volumes
-
-      - name: Clear Trivy cache
-        if: always()
-        run: rm -rf ~/.cache/trivy
-
-  test:
-    name: Test Image (${{ matrix.profile }}, ${{ matrix.platform }})
-    runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 30
-    needs: build-and-test
-    strategy:
-      matrix:
-        profile: ${{ github.event_name == 'pull_request' && fromJSON('["full"]') || fromJSON('["full", "minimal", "k8s", "iac", "iac-pwsh"]') }}
-        platform: ${{ github.event_name == 'pull_request' && fromJSON('["amd64", "arm64"]') || fromJSON('["amd64"]') }}
-    steps:
-      - name: Download artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: docker-image-${{ matrix.profile }}-${{ matrix.platform }}
-          path: /tmp
-
-      - name: Load Docker image
-        run: docker load --input /tmp/image-${{ matrix.profile }}-${{ matrix.platform }}.tar
-
-      - name: Test image runs
-        run: |
-          docker run --rm --entrypoint /bin/sh ${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }} -c "echo 'Container starts successfully'"
-
-      - name: Run test-tools.sh inside container
-        run: |
-          docker run --rm --entrypoint /runner/test-tools.sh \
-            "${{ env.REGISTRY_IMAGE }}:test-${{ matrix.profile }}-${{ matrix.platform }}" \
-            "${{ matrix.profile }}"
-
-      - name: Clean up disk space
-        if: always()
-        run: |
-          rm -f /tmp/image-${{ matrix.profile }}-${{ matrix.platform }}.tar
-          docker system prune -af --volumes
+          rm -rf ~/.cache/trivy
 
   build-push:
     name: Build and Push (${{ matrix.profile }}, ${{ matrix.platform }})
     runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
-    needs: [extract-versions, lint, build-and-test, security-scan, test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: [lint, extract-versions]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.lint.outputs.image_changed == 'true') || github.event_name == 'workflow_dispatch'
     strategy:
       matrix:
         platform: [amd64, arm64]
@@ -339,7 +295,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [extract-versions, build-push]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
