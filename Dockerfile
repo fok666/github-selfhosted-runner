@@ -75,11 +75,11 @@ RUN RUNNER_ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "x64" || echo "arm64") &
 # ============================================================================
 FROM base AS common
 
-ARG ALLOW_SUDO=true
+ARG ALLOW_SUDO=false
 
 # Install sudo and create non-root runner user
-# SECURITY NOTE: NOPASSWD:ALL is enabled by default for CI/CD automation compatibility.
-# Pass --build-arg ALLOW_SUDO=false to build a zero-sudo hardened image.
+# SECURITY NOTE: Passwordless sudo is disabled by default for least privilege.
+# Pass --build-arg ALLOW_SUDO=true only if your CI workloads explicitly require sudo.
 RUN apt-get update && apt-get install -y --no-install-recommends sudo \
     && apt clean \
     && rm -rf /var/lib/apt/lists/* \
@@ -124,25 +124,32 @@ ARG TARGETARCH
 # Install Kubectl - https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/
 RUN ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "amd64" || echo "arm64") && \
     KUBECTL_VERSION=$(curl -fsSL https://dl.k8s.io/release/stable.txt) && \
-    curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o kubectl \
-    && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl \
-    && rm -f kubectl
+    curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o kubectl && \
+    curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl.sha256" -o kubectl.sha256 && \
+    echo "$(cat kubectl.sha256)  kubectl" | sha256sum -c - && \
+    install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl && \
+    rm -f kubectl kubectl.sha256
 
 # Install Kubelogin https://github.com/Azure/kubelogin/releases
 RUN ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "amd64" || echo "arm64") && \
     KUBELOGIN_VERSION=$(curl -fsSI https://github.com/Azure/kubelogin/releases/latest | grep -i '^location:' | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+') && \
-    curl -fsSL "https://github.com/Azure/kubelogin/releases/download/v${KUBELOGIN_VERSION}/kubelogin-linux-${ARCH}.zip" -o "kubelogin-linux-${ARCH}.zip" \
-    && unzip -j "kubelogin-linux-${ARCH}.zip" \
-    && install -o root -g root -m 0755 kubelogin /usr/local/bin/kubelogin \
-    && rm -f "kubelogin-linux-${ARCH}.zip" kubelogin
+    curl -fsSL "https://github.com/Azure/kubelogin/releases/download/v${KUBELOGIN_VERSION}/kubelogin-linux-${ARCH}.zip" -o "kubelogin-linux-${ARCH}.zip" && \
+    curl -fsSL "https://github.com/Azure/kubelogin/releases/download/v${KUBELOGIN_VERSION}/kubelogin-linux-${ARCH}.zip.sha256" -o "kubelogin-linux-${ARCH}.zip.sha256" && \
+    sha256sum -c "kubelogin-linux-${ARCH}.zip.sha256" && \
+    unzip -j "kubelogin-linux-${ARCH}.zip" && \
+    install -o root -g root -m 0755 kubelogin /usr/local/bin/kubelogin && \
+    rm -f "kubelogin-linux-${ARCH}.zip" "kubelogin-linux-${ARCH}.zip.sha256" kubelogin
 
 # Install Kustomize https://kubectl.docs.kubernetes.io/installation/kustomize/
 RUN ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "amd64" || echo "arm64") && \
     KUSTOMIZE_VERSION=$(curl -fsSI https://github.com/kubernetes-sigs/kustomize/releases/latest | grep -i '^location:' | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+') && \
-    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_${ARCH}.tar.gz" -o /tmp/kustomize.tar.gz \
-    && tar -xzf /tmp/kustomize.tar.gz -C /tmp kustomize \
-    && install -o root -g root -m 0755 /tmp/kustomize /usr/local/bin/kustomize \
-    && rm -f /tmp/kustomize /tmp/kustomize.tar.gz
+    KUSTOMIZE_TAR="kustomize_v${KUSTOMIZE_VERSION}_linux_${ARCH}.tar.gz" && \
+    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/${KUSTOMIZE_TAR}" -o "/tmp/${KUSTOMIZE_TAR}" && \
+    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/checksums.txt" -o /tmp/kustomize-checksums.txt && \
+    (cd /tmp && grep " ${KUSTOMIZE_TAR}\$" /tmp/kustomize-checksums.txt | sha256sum -c -) && \
+    tar -xzf "/tmp/${KUSTOMIZE_TAR}" -C /tmp kustomize && \
+    install -o root -g root -m 0755 /tmp/kustomize /usr/local/bin/kustomize && \
+    rm -f /tmp/kustomize "/tmp/${KUSTOMIZE_TAR}" /tmp/kustomize-checksums.txt
 
 # Install HELM https://helm.sh/docs/intro/install/
 RUN curl -fsSL https://packages.buildkite.com/helm-linux/helm-debian/gpgkey | gpg --dearmor | tee /usr/share/keyrings/helm.gpg > /dev/null \
@@ -168,14 +175,18 @@ RUN AWS_ARCH=$([ "${TARGETARCH}" = "amd64" ] && echo "x86_64" || echo "aarch64")
     rm -rf awscliv2.zip aws
 
 # Install latest Azure CLI https://learn.microsoft.com/cli/azure/install-azure-cli-linux
+# Store CLI extensions in a shared directory so the non-root runner user can access them
+ENV AZURE_EXTENSION_DIR=/usr/local/share/azure-cli/cliextensions
 RUN curl -fsSL "https://aka.ms/InstallAzureCLIDeb" -o /tmp/install-azure-cli.sh \
     && bash /tmp/install-azure-cli.sh \
     && rm -f /tmp/install-azure-cli.sh \
     && apt clean \
     && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p "${AZURE_EXTENSION_DIR}" \
     && az config set extension.use_dynamic_install=yes_without_prompt \
     && az extension add --name azure-devops \
-    && az extension add --name resource-graph
+    && az extension add --name resource-graph \
+    && chmod -R a+rX "${AZURE_EXTENSION_DIR}"
 
 # ============================================================================
 # Stage 4: IAC-TOOLS - Add IaC tools (60% of profiles)
