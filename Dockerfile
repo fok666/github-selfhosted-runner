@@ -9,7 +9,7 @@
 FROM ubuntu:26.04 AS base
 
 ARG TARGETARCH
-ARG AGENT_VERSION=2.321.0
+ARG AGENT_VERSION=2.339.1
 
 LABEL org.opencontainers.image.source=https://github.com/fok666/github-selfhosted-runner
 LABEL org.opencontainers.image.description="GitHub Self-Hosted Runner"

@@ -33,6 +33,11 @@ on:
         description: 'Runner version (e.g., 2.339.1). Leave empty to use repository variable or Dockerfile default.'
         required: false
         type: string
+      no_cache:
+        description: 'Bypass Buildx layer cache and pull fresh base image (for weekly OS/tool refresh builds).'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -98,7 +103,7 @@ jobs:
         run: shellcheck -x *.sh
 
       - name: Run Hadolint on Dockerfile
-        uses: hadolint/hadolint-action@v3.1.0
+        uses: hadolint/hadolint-action@v3.5.0
         with:
           dockerfile: Dockerfile
           failure-threshold: error
@@ -256,6 +261,8 @@ jobs:
           context: .
           platforms: linux/${{ matrix.platform }}
           push: true
+          pull: true
+          no-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.no_cache == true }}
           target: ${{ matrix.profile }}
           build-args: |
             AGENT_VERSION=${{ needs.extract-versions.outputs.agent }}
@@ -313,7 +320,7 @@ jobs:
 
       - name: Install Cosign
         if: github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v3.8.1
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Create and push multi-arch manifest
         run: |
