@@ -8,14 +8,23 @@ set -euo pipefail
 METADATA_ENDPOINT='http://169.254.169.254/metadata/scheduledevents?api-version=2020-07-01'
 STOP_SCRIPT="${STOP_SCRIPT:-/opt/stop.sh}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-5}"
+LOCK_FILE="${LOCK_FILE:-/var/lock/vmss-monitor.lock}"
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    echo "Another vmss_monitor.sh instance is already running; skipping."
+    exit 0
+  fi
+fi
 
 echo "Checking for VMSS scheduled events..."
 
 # Query Azure Instance Metadata Service for scheduled events
 EVENTS_JSON=$(curl -sf --max-time "${CURL_TIMEOUT}" "${METADATA_ENDPOINT}" -H 'Metadata: true')
 
-# Extract Terminate event IDs safely with jq
-TERMINATE_IDS=$(printf '%s' "${EVENTS_JSON}" | jq -r '[.Events[]? | select(.EventType == "Terminate") | .EventId]')
+# Extract Terminate and Preempt (Spot eviction) event IDs safely with jq
+TERMINATE_IDS=$(printf '%s' "${EVENTS_JSON}" | jq -r '[.Events[]? | select(.EventType == "Terminate" or .EventType == "Preempt") | .EventId]')
 TERMINATE_COUNT=$(printf '%s' "${TERMINATE_IDS}" | jq 'length')
 
 if [ "${TERMINATE_COUNT}" -gt 0 ]; then

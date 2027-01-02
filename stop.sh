@@ -20,6 +20,7 @@ echo "Found ${CONTAINER_COUNT} runner container(s)"
 echo ""
 
 # Stop all runners gracefully in parallel so multi-runner hosts finish within Spot termination windows
+STOP_TIMEOUT="${STOP_TIMEOUT:-90}"
 STOP_PIDS=()
 while IFS= read -r CONTAINER_NAME; do
   [ -z "${CONTAINER_NAME}" ] && continue
@@ -27,7 +28,7 @@ while IFS= read -r CONTAINER_NAME; do
 
   (
     # Try graceful shutdown first (runner will unregister itself via start.sh cleanup)
-    docker stop -t 30 "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+    docker stop -t "${STOP_TIMEOUT}" "${CONTAINER_NAME}" > /dev/null 2>&1 || true
 
     # Remove the container
     docker rm "${CONTAINER_NAME}" > /dev/null 2>&1 || true
